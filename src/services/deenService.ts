@@ -160,6 +160,7 @@ export async function updateStudentProfile(
 
 export async function fetchStudentRecentLogs(uid: string, daysCount = 30): Promise<DailyLog[]> {
   const days = getRecentDayKeys(daysCount);
+  const cacheKey = `alfewz_logs_${uid}`;
   try {
     const snaps = await Promise.all(
       days.map((day) => getDoc(doc(db, 'dailyLogs', `${uid}_${day}`))),
@@ -174,8 +175,17 @@ export async function fetchStudentRecentLogs(uid: string, daysCount = 30): Promi
       }
     }
     results.sort((a, b) => b.day.localeCompare(a.day));
+    window.localStorage.setItem(cacheKey, JSON.stringify(results));
     return results;
   } catch (error) {
+    try {
+      const cached = window.localStorage.getItem(cacheKey);
+      if (cached) {
+        return JSON.parse(cached) as DailyLog[];
+      }
+    } catch {
+      // ignore cache parse error
+    }
     handleFirestoreError(error, OperationType.GET, `dailyLogs/${uid}`);
   }
 }
@@ -197,6 +207,33 @@ export async function saveDailyLog(params: {
     0,
     Math.min(LIMITS.REGISTERED_MAX, Math.round(params.registered)),
   );
+
+  const savedObj: DailyLog = {
+    id: logId,
+    uid: params.uid,
+    studentName: cleanName,
+    day: params.day,
+    salah: Boolean(params.tasks.salah),
+    quran: Boolean(params.tasks.quran),
+    adhkar: Boolean(params.tasks.adhkar),
+    qiraat: Boolean(params.tasks.qiraat),
+    witr: Boolean(params.tasks.witr),
+    registered: clampedRegistered,
+    note: cleanNote,
+  };
+
+  // Always update local cache immediately for instant resilience
+  try {
+    const cacheKey = `alfewz_logs_${params.uid}`;
+    const existingRaw = window.localStorage.getItem(cacheKey);
+    const existingList: DailyLog[] = existingRaw ? (JSON.parse(existingRaw) as DailyLog[]) : [];
+    const nextList = [savedObj, ...existingList.filter((i) => i.day !== params.day)].sort((a, b) =>
+      b.day.localeCompare(a.day),
+    );
+    window.localStorage.setItem(cacheKey, JSON.stringify(nextList));
+  } catch {
+    // ignore cache write error
+  }
 
   try {
     const ref = doc(db, 'dailyLogs', logId);
@@ -229,19 +266,7 @@ export async function saveDailyLog(params: {
         updatedAt: serverTimestamp(),
       });
     }
-    return {
-      id: logId,
-      uid: params.uid,
-      studentName: cleanName,
-      day: params.day,
-      salah: Boolean(params.tasks.salah),
-      quran: Boolean(params.tasks.quran),
-      adhkar: Boolean(params.tasks.adhkar),
-      qiraat: Boolean(params.tasks.qiraat),
-      witr: Boolean(params.tasks.witr),
-      registered: clampedRegistered,
-      note: cleanNote,
-    };
+    return savedObj;
   } catch (error) {
     handleFirestoreError(
       error,
@@ -496,6 +521,9 @@ export function mapAuthErrorAmharic(error: unknown): string {
       : '';
   const msg = error instanceof Error ? error.message : String(error);
 
+  if (code === 'auth/permission-denied-on-the-service') {
+    return 'የአገልግሎቱ ፍቃድ አልተገኘም። እባክዎ የመግቢያ ገጹን አድሰው በአድሚን ኢሜይል (alfewz18@gmail.com) ይግቡ።';
+  }
   if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
     return 'AUTH_PROVIDER_DISABLED';
   }

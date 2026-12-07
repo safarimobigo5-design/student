@@ -37,7 +37,6 @@ function AppShell() {
   const [adminAuthReady, setAdminAuthReady] = useState(false);
   const [adminUser, setAdminUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
-  const [dataError, setDataError] = useState<Error | null>(null);
 
   const [page, setPage] = useState<AppPage>(() => {
     if (window.location.pathname === '/admin') return 'admin';
@@ -77,18 +76,44 @@ function AppShell() {
     });
   }, []);
 
+  const [adminError, setAdminError] = useState<string | null>(null);
+
   const hydrateAdmin = useCallback(async (firebaseUser: User | null) => {
-    setAdminUser(firebaseUser);
-    if (!firebaseUser || !firebaseUser.emailVerified) {
+    setAdminError(null);
+    if (!firebaseUser) {
+      setAdminUser(null);
       setIsAdmin(false);
       setAdminAuthReady(true);
       return;
     }
+
+    // Verify the cached token is valid; if stale/revoked (auth/permission-denied-on-the-service),
+    // sign out so it never poisons Firestore requests on student routes.
+    try {
+      await firebaseUser.getIdToken(false);
+    } catch {
+      await signOutAdmin().catch(() => {});
+      setAdminUser(null);
+      setIsAdmin(false);
+      setAdminAuthReady(true);
+      setAdminError('የመግቢያ ክፍለ-ጊዜው ጊዜው አልፏል ወይም ተቋርጧል። እባክዎ እንደገና ይግቡ።');
+      return;
+    }
+
+    setAdminUser(firebaseUser);
+    if (!firebaseUser.emailVerified) {
+      setIsAdmin(false);
+      setAdminAuthReady(true);
+      return;
+    }
+
     try {
       const flag = await checkIsAdmin(firebaseUser);
       setIsAdmin(flag);
     } catch (err) {
-      setDataError(err instanceof Error ? err : new Error(String(err)));
+      console.error('Admin check warning:', err);
+      setIsAdmin(false);
+      setAdminError('ከአገልጋዩ ጋር መገናኘት አልተቻለም። እባክዎ ኢንተርኔትዎን አረጋግጠው እንደገና ይሞክሩ።');
     } finally {
       setAdminAuthReady(true);
     }
@@ -118,8 +143,7 @@ function AppShell() {
         setStudentReferrals(refData);
       })
       .catch((err) => {
-        if (!active) return;
-        setDataError(err instanceof Error ? err : new Error(String(err)));
+        console.warn('Student background sync failed:', err);
       })
       .finally(() => {
         if (active) setStudentLoading(false);
@@ -128,10 +152,6 @@ function AppShell() {
       active = false;
     };
   }, [studentProfile?.uid]);
-
-  if (dataError) {
-    throw dataError;
-  }
 
   function navigate(nextPage: AppPage) {
     setPage(nextPage);
@@ -271,11 +291,15 @@ function AppShell() {
           <main className="mx-auto max-w-lg px-4 py-12">
             <div className="space-y-4 rounded-2xl border border-stone-200 bg-white p-6 text-center dark:border-emerald-950 dark:bg-[#13201B]">
               <h1 className="text-xl font-bold text-stone-900 dark:text-stone-100">
-                ይህ ሂሳብ አድሚን አይደለም
+                {adminError ? 'የግንኙነት ችግር አጋጥሟል' : 'ይህ ሂሳብ አድሚን አይደለም'}
               </h1>
               <p className="text-sm text-stone-600 dark:text-stone-300">
-                አሁን የገቡት በ <span className="font-semibold">{adminUser.email}</span> ነው። የአድሚን
-                ሪፖርትን ለማየት በአድሚን ኢሜይል (alfewz18@gmail.com) ይግቡ።
+                {adminError || (
+                  <>
+                    አሁን የገቡት በ <span className="font-semibold">{adminUser.email}</span> ነው። የአድሚን
+                    ሪፖርትን ለማየት በአድሚን ኢሜይል (alfewz18@gmail.com) ይግቡ።
+                  </>
+                )}
               </p>
               <div className="flex justify-center gap-3 pt-2">
                 <button
