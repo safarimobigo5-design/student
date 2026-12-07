@@ -27,6 +27,16 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'strip-crossorigin-for-proxy',
+        apply: 'build',
+        transformIndexHtml(html: string) {
+          return html.replace(
+            /(<(?:script|link)\b[^>]*?)\s+crossorigin(?:="[^"]*")?([^>]*?(?:src|href)="\/assets\/)/gi,
+            '$1$2',
+          );
+        },
+      },
     ],
     resolve: {
       alias: {

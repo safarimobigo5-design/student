@@ -634,8 +634,12 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else if (distDir) {
-    const indexHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
-    app.use(express.static(distDir));
+    const rawHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
+    const indexHtml = rawHtml.replace(
+      /(<(?:script|link)\b[^>]*?)\s+crossorigin(?:="[^"]*")?([^>]*?(?:src|href)="\/assets\/)/gi,
+      '$1$2',
+    );
+    app.use(express.static(distDir, { dotfiles: 'allow' }));
     app.get('*', (req: Request, res: Response) => {
       if (
         req.path.startsWith('/api/') ||
@@ -645,7 +649,11 @@ async function startServer() {
         res.status(404).end();
         return;
       }
-      res.status(200).type('html').send(indexHtml);
+      res
+        .status(200)
+        .setHeader('Cache-Control', 'no-store, no-cache, must-revalidate')
+        .type('html')
+        .send(indexHtml);
     });
   }
 
