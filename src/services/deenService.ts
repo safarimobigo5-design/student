@@ -15,6 +15,30 @@ const STUDENT_NAME_KEY = 'alfewz_student_name';
 const STUDENT_GOAL_KEY = 'alfewz_student_goal';
 const ADMIN_TOKEN_KEY = 'alfewz_admin_token';
 
+function safeStorageGet(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+function safeStorageRemove(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
 async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...options,
@@ -33,7 +57,7 @@ async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
 // --- Student Identity & Sync (No Email Required) ---
 
 export function getOrCreateStudentToken(): string {
-  const existing = window.localStorage.getItem(STUDENT_ID_KEY);
+  const existing = safeStorageGet(STUDENT_ID_KEY);
   if (existing && /^[a-zA-Z0-9_-]{16,128}$/.test(existing)) {
     return existing;
   }
@@ -42,15 +66,15 @@ export function getOrCreateStudentToken(): string {
       ? crypto.randomUUID().replace(/-/g, '')
       : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
   const token = `std_${randomPart}`.slice(0, 48);
-  window.localStorage.setItem(STUDENT_ID_KEY, token);
+  safeStorageSet(STUDENT_ID_KEY, token);
   return token;
 }
 
 export function getSavedStudentProfile(): StudentProfile | null {
-  const name = sanitizeName(window.localStorage.getItem(STUDENT_NAME_KEY) || '');
+  const name = sanitizeName(safeStorageGet(STUDENT_NAME_KEY) || '');
   if (!name) return null;
   const uid = getOrCreateStudentToken();
-  const goalRaw = Number(window.localStorage.getItem(STUDENT_GOAL_KEY) || 3);
+  const goalRaw = Number(safeStorageGet(STUDENT_GOAL_KEY) || 3);
   const monthlyGoal = Number.isFinite(goalRaw)
     ? Math.max(LIMITS.MONTHLY_GOAL_MIN, Math.min(LIMITS.MONTHLY_GOAL_MAX, Math.round(goalRaw)))
     : 3;
@@ -63,7 +87,7 @@ export function getSavedStudentProfile(): StudentProfile | null {
 }
 
 export function clearSavedStudentProfile(): void {
-  window.localStorage.removeItem(STUDENT_NAME_KEY);
+  safeStorageRemove(STUDENT_NAME_KEY);
 }
 
 export async function registerOrLoadStudentProfile(fullName: string): Promise<StudentProfile> {
@@ -71,12 +95,12 @@ export async function registerOrLoadStudentProfile(fullName: string): Promise<St
   const cleanName = sanitizeName(fullName);
   if (!cleanName) throw new Error('እባክዎ ሙሉ ስምዎን ያስገቡ');
 
-  window.localStorage.setItem(STUDENT_NAME_KEY, cleanName);
+  safeStorageSet(STUDENT_NAME_KEY, cleanName);
   const { profile } = await apiJson<{ profile: StudentProfile }>('/api/student/profile', {
     method: 'POST',
     body: JSON.stringify({ uid, fullName: cleanName }),
   });
-  window.localStorage.setItem(STUDENT_GOAL_KEY, String(profile.monthlyGoal || 3));
+  safeStorageSet(STUDENT_GOAL_KEY, String(profile.monthlyGoal || 3));
   return profile;
 }
 
@@ -91,8 +115,8 @@ export async function updateStudentProfile(
     LIMITS.MONTHLY_GOAL_MIN,
     Math.min(LIMITS.MONTHLY_GOAL_MAX, Math.round(monthlyGoal)),
   );
-  window.localStorage.setItem(STUDENT_NAME_KEY, cleanName);
-  window.localStorage.setItem(STUDENT_GOAL_KEY, String(clampedGoal));
+  safeStorageSet(STUDENT_NAME_KEY, cleanName);
+  safeStorageSet(STUDENT_GOAL_KEY, String(clampedGoal));
   await apiJson<{ profile: StudentProfile }>('/api/student/profile', {
     method: 'POST',
     body: JSON.stringify({ uid, fullName: cleanName, monthlyGoal: clampedGoal }),
@@ -110,13 +134,13 @@ export async function fetchStudentData(
       logs: DailyLog[];
       referrals: Referral[];
     }>(`/api/student/data/${encodeURIComponent(uid)}`);
-    window.localStorage.setItem(cacheLogsKey, JSON.stringify(data.logs));
-    window.localStorage.setItem(cacheRefsKey, JSON.stringify(data.referrals));
+    safeStorageSet(cacheLogsKey, JSON.stringify(data.logs));
+    safeStorageSet(cacheRefsKey, JSON.stringify(data.referrals));
     return data;
   } catch (err) {
     try {
-      const logsRaw = window.localStorage.getItem(cacheLogsKey);
-      const refsRaw = window.localStorage.getItem(cacheRefsKey);
+      const logsRaw = safeStorageGet(cacheLogsKey);
+      const refsRaw = safeStorageGet(cacheRefsKey);
       if (logsRaw || refsRaw) {
         return {
           profile: null,
@@ -211,11 +235,11 @@ export async function deleteStudentReferral(uid: string, referralId: string): Pr
 // --- Admin Email-Only Auth & Reporting ---
 
 export function getAdminToken(): string {
-  return window.localStorage.getItem(ADMIN_TOKEN_KEY) || '';
+  return safeStorageGet(ADMIN_TOKEN_KEY) || '';
 }
 
 export function clearAdminToken(): void {
-  window.localStorage.removeItem(ADMIN_TOKEN_KEY);
+  safeStorageRemove(ADMIN_TOKEN_KEY);
 }
 
 export async function getAdminAuthStatus(): Promise<{
@@ -238,7 +262,7 @@ export async function setupAdminAccount(
     method: 'POST',
     body: JSON.stringify({ email: sanitizeEmail(email), password }),
   });
-  window.localStorage.setItem(ADMIN_TOKEN_KEY, res.token);
+  safeStorageSet(ADMIN_TOKEN_KEY, res.token);
   return res;
 }
 
@@ -250,7 +274,7 @@ export async function loginAdminAccount(
     method: 'POST',
     body: JSON.stringify({ email: sanitizeEmail(email), password }),
   });
-  window.localStorage.setItem(ADMIN_TOKEN_KEY, res.token);
+  safeStorageSet(ADMIN_TOKEN_KEY, res.token);
   return res;
 }
 

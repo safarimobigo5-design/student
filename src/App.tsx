@@ -38,17 +38,24 @@ function AppShell() {
   });
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
-    return window.localStorage.getItem('alfewz_theme') === 'dark';
+    try {
+      return window.localStorage.getItem('alfewz_theme') === 'dark';
+    } catch {
+      return false;
+    }
   });
 
   useEffect(() => {
     const root = document.documentElement;
     if (darkMode) {
       root.classList.add('dark');
-      window.localStorage.setItem('alfewz_theme', 'dark');
     } else {
       root.classList.remove('dark');
-      window.localStorage.setItem('alfewz_theme', 'light');
+    }
+    try {
+      window.localStorage.setItem('alfewz_theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore storage restrictions
     }
   }, [darkMode]);
 

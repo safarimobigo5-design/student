@@ -6,7 +6,26 @@ import express, { type NextFunction, type Request, type Response } from 'express
 
 const ADMIN_EMAIL = 'alfewz18@gmail.com';
 const PORT = Number(process.env.PORT || 3000);
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DIST_DIR = path.resolve(import.meta.dirname, 'dist');
+
+function resolveWritableDataDir(): string {
+  const preferred = path.resolve(import.meta.dirname, 'data');
+  try {
+    if (!fs.existsSync(preferred)) {
+      fs.mkdirSync(preferred, { recursive: true });
+    }
+    fs.accessSync(preferred, fs.constants.W_OK);
+    return preferred;
+  } catch {
+    const fallback = path.join('/tmp', 'alfewz-data');
+    if (!fs.existsSync(fallback)) {
+      fs.mkdirSync(fallback, { recursive: true });
+    }
+    return fallback;
+  }
+}
+
+const DATA_DIR = resolveWritableDataDir();
 const STORE_PATH = path.join(DATA_DIR, 'deen-store.json');
 const SECRET_PATH = path.join(DATA_DIR, '.session-secret');
 
@@ -511,7 +530,15 @@ async function startServer() {
   );
 
   // --- Vite Dev Middleware / Production Static Hosting ---
-  if (process.env.NODE_ENV !== 'production') {
+  const isRunningViaTsx =
+    process.execArgv.some((arg) => arg.includes('tsx')) ||
+    process.argv.some((arg) => arg.includes('tsx'));
+  const isProduction =
+    process.env.NODE_ENV === 'production' ||
+    process.env.npm_lifecycle_event === 'start' ||
+    (!isRunningViaTsx && fs.existsSync(path.join(DIST_DIR, 'index.html')));
+
+  if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -524,15 +551,22 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.use(express.static(DIST_DIR));
+    app.get('*', (req: Request, res: Response) => {
+      if (
+        req.path.startsWith('/api/') ||
+        req.path.startsWith('/assets/') ||
+        req.path.startsWith('/media/')
+      ) {
+        res.status(404).end();
+        return;
+      }
+      res.sendFile(path.join(DIST_DIR, 'index.html'));
     });
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://0.0.0.0:${PORT}`);
+    console.log(`Server running on http://0.0.0.0:${PORT} (${isProduction ? 'production' : 'dev'})`);
   });
 }
 
