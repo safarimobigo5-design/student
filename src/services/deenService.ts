@@ -142,10 +142,12 @@ export async function fetchStudentData(
       const logsRaw = safeStorageGet(cacheLogsKey);
       const refsRaw = safeStorageGet(cacheRefsKey);
       if (logsRaw || refsRaw) {
+        const parsedLogs = logsRaw ? JSON.parse(logsRaw) : [];
+        const parsedRefs = refsRaw ? JSON.parse(refsRaw) : [];
         return {
           profile: null,
-          logs: logsRaw ? (JSON.parse(logsRaw) as DailyLog[]) : [],
-          referrals: refsRaw ? (JSON.parse(refsRaw) as Referral[]) : [],
+          logs: Array.isArray(parsedLogs) ? (parsedLogs as DailyLog[]) : [],
+          referrals: Array.isArray(parsedRefs) ? (parsedRefs as Referral[]) : [],
         };
       }
     } catch {
@@ -188,12 +190,15 @@ export async function saveDailyLog(params: {
 
   try {
     const cacheLogsKey = `alfewz_logs_${params.uid}`;
-    const existingRaw = window.localStorage.getItem(cacheLogsKey);
-    const existingList: DailyLog[] = existingRaw ? (JSON.parse(existingRaw) as DailyLog[]) : [];
+    const existingRaw = safeStorageGet(cacheLogsKey);
+    const parsedExisting = existingRaw ? JSON.parse(existingRaw) : [];
+    const existingList: DailyLog[] = Array.isArray(parsedExisting)
+      ? (parsedExisting as DailyLog[])
+      : [];
     const nextList = [log, ...existingList.filter((i) => i.day !== log.day)].sort((a, b) =>
       b.day.localeCompare(a.day),
     );
-    window.localStorage.setItem(cacheLogsKey, JSON.stringify(nextList));
+    safeStorageSet(cacheLogsKey, JSON.stringify(nextList));
   } catch {
     // ignore cache write error
   }

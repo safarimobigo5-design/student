@@ -16,11 +16,47 @@ function resolveDistDir(): string | null {
   const candidates = [
     path.resolve(ROOT_DIR, 'dist'),
     path.resolve(process.cwd(), 'dist'),
+    path.join('/tmp', 'alfewz-dist'),
   ];
   for (const dir of candidates) {
     if (fs.existsSync(path.join(dir, 'index.html'))) {
       return dir;
     }
+  }
+  return null;
+}
+
+async function ensureProductionDist(): Promise<string | null> {
+  const existing = resolveDistDir();
+  if (existing) return existing;
+
+  const targetDir = tryEnsureWritableDir(path.resolve(ROOT_DIR, 'dist'))
+    ? path.resolve(ROOT_DIR, 'dist')
+    : path.join('/tmp', 'alfewz-dist');
+
+  try {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    const { build } = await import('vite');
+    await build({
+      root: ROOT_DIR,
+      configFile: path.resolve(ROOT_DIR, 'vite.config.ts'),
+      build: {
+        outDir: targetDir,
+        emptyOutDir: true,
+      },
+      logLevel: 'warn',
+    });
+    if (prevNodeEnv !== undefined) {
+      process.env.NODE_ENV = prevNodeEnv;
+    } else {
+      delete process.env.NODE_ENV;
+    }
+    if (fs.existsSync(path.join(targetDir, 'index.html'))) {
+      return targetDir;
+    }
+  } catch (err) {
+    console.error('Production fallback build failed:', err);
   }
   return null;
 }
@@ -573,19 +609,21 @@ async function startServer() {
   );
 
   // --- Vite Dev Middleware / Production Static Hosting ---
-  const distDir = resolveDistDir();
   const isRunningViaTsx =
     process.execArgv.some((arg) => arg.includes('tsx')) ||
     process.argv.some((arg) => arg.includes('tsx'));
-  const isProduction =
-    Boolean(distDir) &&
-    (process.env.NODE_ENV === 'production' ||
-      process.env.npm_lifecycle_event === 'start' ||
-      !isRunningViaTsx);
+  const wantProduction =
+    process.env.NODE_ENV === 'production' ||
+    process.env.npm_lifecycle_event === 'start' ||
+    !isRunningViaTsx;
+
+  const distDir = wantProduction ? await ensureProductionDist() : null;
+  const isProduction = Boolean(distDir);
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
+      root: ROOT_DIR,
       server: {
         middlewareMode: true,
         ws: { server: httpServer },
