@@ -1,37 +1,6 @@
 import {
-  createUserWithEmailAndPassword,
-  GoogleAuthProvider,
-  isSignInWithEmailLink,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  sendSignInLinkToEmail,
-  signInWithEmailAndPassword,
-  signInWithEmailLink,
-  signInWithPopup,
-  signOut,
-  updatePassword,
-  User,
-} from 'firebase/auth';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
-import { ADMIN_EMAIL, auth, db, handleFirestoreError, OperationType } from '../firebase';
-import {
   DailyLog,
   DailyTaskKey,
-  getMonthKey,
-  getRecentDayKeys,
   LIMITS,
   Referral,
   sanitizeContact,
@@ -44,10 +13,24 @@ import {
 const STUDENT_ID_KEY = 'alfewz_student_id';
 const STUDENT_NAME_KEY = 'alfewz_student_name';
 const STUDENT_GOAL_KEY = 'alfewz_student_goal';
-const REFERRAL_IDS_KEY = 'alfewz_referral_ids';
-const PENDING_EMAIL_KEY = 'alfewz_admin_pending_email';
+const ADMIN_TOKEN_KEY = 'alfewz_admin_token';
 
-// --- Student Local Identity & Firestore Sync (No Email Required) ---
+async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options?.headers ?? {}),
+    },
+  });
+  const body = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  if (!res.ok) {
+    throw new Error(body.error || `Request failed (${res.status})`);
+  }
+  return body;
+}
+
+// --- Student Identity & Sync (No Email Required) ---
 
 export function getOrCreateStudentToken(): string {
   const existing = window.localStorage.getItem(STUDENT_ID_KEY);
@@ -89,35 +72,12 @@ export async function registerOrLoadStudentProfile(fullName: string): Promise<St
   if (!cleanName) throw new Error('እባክዎ ሙሉ ስምዎን ያስገቡ');
 
   window.localStorage.setItem(STUDENT_NAME_KEY, cleanName);
-  const path = `students/${uid}`;
-  try {
-    const ref = doc(db, 'students', uid);
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const data = snap.data() as StudentProfile;
-      if (data.fullName !== cleanName) {
-        await updateDoc(ref, {
-          fullName: cleanName,
-          updatedAt: serverTimestamp(),
-        });
-      }
-      const goal = data.monthlyGoal || 3;
-      window.localStorage.setItem(STUDENT_GOAL_KEY, String(goal));
-      return { uid, fullName: cleanName, role: 'student', monthlyGoal: goal };
-    }
-    await setDoc(ref, {
-      uid,
-      fullName: cleanName,
-      role: 'student',
-      monthlyGoal: 3,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    window.localStorage.setItem(STUDENT_GOAL_KEY, '3');
-    return { uid, fullName: cleanName, role: 'student', monthlyGoal: 3 };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  const { profile } = await apiJson<{ profile: StudentProfile }>('/api/student/profile', {
+    method: 'POST',
+    body: JSON.stringify({ uid, fullName: cleanName }),
+  });
+  window.localStorage.setItem(STUDENT_GOAL_KEY, String(profile.monthlyGoal || 3));
+  return profile;
 }
 
 export async function updateStudentProfile(
@@ -133,60 +93,41 @@ export async function updateStudentProfile(
   );
   window.localStorage.setItem(STUDENT_NAME_KEY, cleanName);
   window.localStorage.setItem(STUDENT_GOAL_KEY, String(clampedGoal));
-  const path = `students/${uid}`;
-  try {
-    const ref = doc(db, 'students', uid);
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, {
-        fullName: cleanName,
-        monthlyGoal: clampedGoal,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        uid,
-        fullName: cleanName,
-        role: 'student',
-        monthlyGoal: clampedGoal,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  await apiJson<{ profile: StudentProfile }>('/api/student/profile', {
+    method: 'POST',
+    body: JSON.stringify({ uid, fullName: cleanName, monthlyGoal: clampedGoal }),
+  });
 }
 
-export async function fetchStudentRecentLogs(uid: string, daysCount = 30): Promise<DailyLog[]> {
-  const days = getRecentDayKeys(daysCount);
-  const cacheKey = `alfewz_logs_${uid}`;
+export async function fetchStudentData(
+  uid: string,
+): Promise<{ logs: DailyLog[]; referrals: Referral[]; profile: StudentProfile | null }> {
+  const cacheLogsKey = `alfewz_logs_${uid}`;
+  const cacheRefsKey = `alfewz_refs_${uid}`;
   try {
-    const snaps = await Promise.all(
-      days.map((day) => getDoc(doc(db, 'dailyLogs', `${uid}_${day}`))),
-    );
-    const results: DailyLog[] = [];
-    for (const snap of snaps) {
-      if (snap.exists()) {
-        results.push({
-          id: snap.id,
-          ...(snap.data() as Omit<DailyLog, 'id'>),
-        });
-      }
-    }
-    results.sort((a, b) => b.day.localeCompare(a.day));
-    window.localStorage.setItem(cacheKey, JSON.stringify(results));
-    return results;
-  } catch (error) {
+    const data = await apiJson<{
+      profile: StudentProfile | null;
+      logs: DailyLog[];
+      referrals: Referral[];
+    }>(`/api/student/data/${encodeURIComponent(uid)}`);
+    window.localStorage.setItem(cacheLogsKey, JSON.stringify(data.logs));
+    window.localStorage.setItem(cacheRefsKey, JSON.stringify(data.referrals));
+    return data;
+  } catch (err) {
     try {
-      const cached = window.localStorage.getItem(cacheKey);
-      if (cached) {
-        return JSON.parse(cached) as DailyLog[];
+      const logsRaw = window.localStorage.getItem(cacheLogsKey);
+      const refsRaw = window.localStorage.getItem(cacheRefsKey);
+      if (logsRaw || refsRaw) {
+        return {
+          profile: null,
+          logs: logsRaw ? (JSON.parse(logsRaw) as DailyLog[]) : [],
+          referrals: refsRaw ? (JSON.parse(refsRaw) as Referral[]) : [],
+        };
       }
     } catch {
-      // ignore cache parse error
+      // ignore parse errors
     }
-    handleFirestoreError(error, OperationType.GET, `dailyLogs/${uid}`);
+    throw err;
   }
 }
 
@@ -197,10 +138,7 @@ export async function saveDailyLog(params: {
   tasks: Record<DailyTaskKey, boolean>;
   registered: number;
   note: string;
-  existsAlready: boolean;
 }): Promise<DailyLog> {
-  const logId = `${params.uid}_${params.day}`;
-  const path = `dailyLogs/${logId}`;
   const cleanName = sanitizeName(params.studentName) || 'ተማሪ';
   const cleanNote = sanitizeNote(params.note);
   const clampedRegistered = Math.max(
@@ -208,110 +146,35 @@ export async function saveDailyLog(params: {
     Math.min(LIMITS.REGISTERED_MAX, Math.round(params.registered)),
   );
 
-  const savedObj: DailyLog = {
-    id: logId,
-    uid: params.uid,
-    studentName: cleanName,
-    day: params.day,
-    salah: Boolean(params.tasks.salah),
-    quran: Boolean(params.tasks.quran),
-    adhkar: Boolean(params.tasks.adhkar),
-    qiraat: Boolean(params.tasks.qiraat),
-    witr: Boolean(params.tasks.witr),
-    registered: clampedRegistered,
-    note: cleanNote,
-  };
+  const { log } = await apiJson<{ log: DailyLog }>('/api/student/logs', {
+    method: 'POST',
+    body: JSON.stringify({
+      uid: params.uid,
+      studentName: cleanName,
+      day: params.day,
+      salah: Boolean(params.tasks.salah),
+      quran: Boolean(params.tasks.quran),
+      adhkar: Boolean(params.tasks.adhkar),
+      qiraat: Boolean(params.tasks.qiraat),
+      witr: Boolean(params.tasks.witr),
+      registered: clampedRegistered,
+      note: cleanNote,
+    }),
+  });
 
-  // Always update local cache immediately for instant resilience
   try {
-    const cacheKey = `alfewz_logs_${params.uid}`;
-    const existingRaw = window.localStorage.getItem(cacheKey);
+    const cacheLogsKey = `alfewz_logs_${params.uid}`;
+    const existingRaw = window.localStorage.getItem(cacheLogsKey);
     const existingList: DailyLog[] = existingRaw ? (JSON.parse(existingRaw) as DailyLog[]) : [];
-    const nextList = [savedObj, ...existingList.filter((i) => i.day !== params.day)].sort((a, b) =>
+    const nextList = [log, ...existingList.filter((i) => i.day !== log.day)].sort((a, b) =>
       b.day.localeCompare(a.day),
     );
-    window.localStorage.setItem(cacheKey, JSON.stringify(nextList));
+    window.localStorage.setItem(cacheLogsKey, JSON.stringify(nextList));
   } catch {
     // ignore cache write error
   }
 
-  try {
-    const ref = doc(db, 'dailyLogs', logId);
-    const docExists = params.existsAlready ? true : (await getDoc(ref)).exists();
-    if (!docExists) {
-      await setDoc(ref, {
-        uid: params.uid,
-        studentName: cleanName,
-        day: params.day,
-        salah: Boolean(params.tasks.salah),
-        quran: Boolean(params.tasks.quran),
-        adhkar: Boolean(params.tasks.adhkar),
-        qiraat: Boolean(params.tasks.qiraat),
-        witr: Boolean(params.tasks.witr),
-        registered: clampedRegistered,
-        note: cleanNote,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, {
-        studentName: cleanName,
-        salah: Boolean(params.tasks.salah),
-        quran: Boolean(params.tasks.quran),
-        adhkar: Boolean(params.tasks.adhkar),
-        qiraat: Boolean(params.tasks.qiraat),
-        witr: Boolean(params.tasks.witr),
-        registered: clampedRegistered,
-        note: cleanNote,
-        updatedAt: serverTimestamp(),
-      });
-    }
-    return savedObj;
-  } catch (error) {
-    handleFirestoreError(
-      error,
-      params.existsAlready ? OperationType.UPDATE : OperationType.CREATE,
-      path,
-    );
-  }
-}
-
-function getStoredReferralIds(uid: string): string[] {
-  try {
-    const raw = window.localStorage.getItem(`${REFERRAL_IDS_KEY}_${uid}`);
-    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function setStoredReferralIds(uid: string, ids: string[]): void {
-  window.localStorage.setItem(`${REFERRAL_IDS_KEY}_${uid}`, JSON.stringify(ids.slice(0, 100)));
-}
-
-export async function fetchStudentReferrals(uid: string): Promise<Referral[]> {
-  const ids = getStoredReferralIds(uid);
-  if (ids.length === 0) return [];
-  try {
-    const snaps = await Promise.all(ids.map((id) => getDoc(doc(db, 'referrals', id))));
-    const validIds: string[] = [];
-    const items: Referral[] = [];
-    for (const snap of snaps) {
-      if (snap.exists()) {
-        validIds.push(snap.id);
-        items.push({
-          id: snap.id,
-          ...(snap.data() as Omit<Referral, 'id'>),
-        });
-      }
-    }
-    setStoredReferralIds(uid, validIds);
-    items.sort((a, b) => b.id.localeCompare(a.id));
-    return items;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `referrals/${uid}`);
-  }
+  return log;
 }
 
 export async function addStudentReferral(params: {
@@ -325,231 +188,100 @@ export async function addStudentReferral(params: {
   const cleanContact = sanitizeContact(params.invitedContact);
   if (!cleanInvitedName) throw new Error('የተጋበዘው ተማሪ ሙሉ ስም ያስፈልጋል');
 
-  const referralId = `${params.uid}_${Date.now()}`;
-  const path = `referrals/${referralId}`;
-  const monthKey = getMonthKey(params.dayKey);
-  const referrerName = sanitizeName(params.referrerName) || 'ተማሪ';
-  try {
-    await setDoc(doc(db, 'referrals', referralId), {
+  const { referral } = await apiJson<{ referral: Referral }>('/api/student/referrals', {
+    method: 'POST',
+    body: JSON.stringify({
       uid: params.uid,
-      referrerName,
+      referrerName: sanitizeName(params.referrerName) || 'ተማሪ',
       invitedName: cleanInvitedName,
       invitedContact: cleanContact,
-      monthKey,
-      status: 'submitted',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    const ids = getStoredReferralIds(params.uid);
-    setStoredReferralIds(params.uid, [referralId, ...ids]);
-    return {
-      id: referralId,
-      uid: params.uid,
-      referrerName,
-      invitedName: cleanInvitedName,
-      invitedContact: cleanContact,
-      monthKey,
-      status: 'submitted',
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+      dayKey: params.dayKey,
+    }),
+  });
+  return referral;
 }
 
 export async function deleteStudentReferral(uid: string, referralId: string): Promise<void> {
-  const path = `referrals/${referralId}`;
-  try {
-    await deleteDoc(doc(db, 'referrals', referralId));
-    const ids = getStoredReferralIds(uid).filter((id) => id !== referralId);
-    setStoredReferralIds(uid, ids);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  await apiJson<{ ok: boolean }>(
+    `/api/student/referrals/${encodeURIComponent(referralId)}?uid=${encodeURIComponent(uid)}`,
+    { method: 'DELETE' },
+  );
 }
 
 // --- Admin Email-Only Auth & Reporting ---
 
-export async function signInAdminWithGoogleEmail(): Promise<User> {
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(auth, provider);
-  return cred.user;
+export function getAdminToken(): string {
+  return window.localStorage.getItem(ADMIN_TOKEN_KEY) || '';
 }
 
-export async function signInAdminWithEmailPassword(email: string, password: string): Promise<User> {
-  const cleanEmail = sanitizeEmail(email);
-  const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
-  return cred.user;
+export function clearAdminToken(): void {
+  window.localStorage.removeItem(ADMIN_TOKEN_KEY);
 }
 
-export async function registerAdminWithEmailPassword(email: string, password: string): Promise<User> {
-  const cleanEmail = sanitizeEmail(email);
-  const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-  await sendEmailVerification(cred.user);
-  return cred.user;
-}
-
-export async function sendAdminEmailLink(email: string): Promise<void> {
-  const cleanEmail = sanitizeEmail(email);
-  await sendSignInLinkToEmail(auth, cleanEmail, {
-    url: `${window.location.origin}/admin`,
-    handleCodeInApp: true,
+export async function getAdminAuthStatus(): Promise<{
+  hasPassword: boolean;
+  adminEmail: string;
+  authenticated: boolean;
+  email: string | null;
+}> {
+  const token = getAdminToken();
+  return apiJson('/api/admin/status', {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  window.localStorage.setItem(PENDING_EMAIL_KEY, cleanEmail);
 }
 
-export function isIncomingEmailLink(): boolean {
-  return isSignInWithEmailLink(auth, window.location.href);
+export async function setupAdminAccount(
+  email: string,
+  password: string,
+): Promise<{ token: string; email: string }> {
+  const res = await apiJson<{ token: string; email: string }>('/api/admin/setup', {
+    method: 'POST',
+    body: JSON.stringify({ email: sanitizeEmail(email), password }),
+  });
+  window.localStorage.setItem(ADMIN_TOKEN_KEY, res.token);
+  return res;
 }
 
-export function getStoredPendingEmail(): string {
-  return window.localStorage.getItem(PENDING_EMAIL_KEY) || '';
-}
-
-export async function completeEmailLinkSignIn(providedEmail?: string): Promise<User | null> {
-  if (!isSignInWithEmailLink(auth, window.location.href)) return null;
-  const email = sanitizeEmail(providedEmail || window.localStorage.getItem(PENDING_EMAIL_KEY) || '');
-  if (!email) {
-    throw new Error('NEED_EMAIL_CONFIRMATION');
-  }
-  const result = await signInWithEmailLink(auth, email, window.location.href);
-  window.localStorage.removeItem(PENDING_EMAIL_KEY);
-  window.history.replaceState({}, document.title, window.location.pathname);
-  return result.user;
-}
-
-export async function resendVerificationEmail(): Promise<void> {
-  if (!auth.currentUser) return;
-  await sendEmailVerification(auth.currentUser);
-}
-
-export async function refreshEmailVerification(): Promise<boolean> {
-  if (!auth.currentUser) return false;
-  await auth.currentUser.reload();
-  await auth.currentUser.getIdToken(true);
-  return Boolean(auth.currentUser.emailVerified);
-}
-
-export async function requestPasswordReset(email: string): Promise<void> {
-  await sendPasswordResetEmail(auth, sanitizeEmail(email));
+export async function loginAdminAccount(
+  email: string,
+  password: string,
+): Promise<{ token: string; email: string }> {
+  const res = await apiJson<{ token: string; email: string }>('/api/admin/login', {
+    method: 'POST',
+    body: JSON.stringify({ email: sanitizeEmail(email), password }),
+  });
+  window.localStorage.setItem(ADMIN_TOKEN_KEY, res.token);
+  return res;
 }
 
 export async function changeAdminPassword(newPassword: string): Promise<void> {
-  if (!auth.currentUser) throw new Error('Not authenticated');
-  await updatePassword(auth.currentUser, newPassword);
+  const token = getAdminToken();
+  await apiJson<{ ok: boolean }>('/api/admin/change-password', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ newPassword }),
+  });
 }
 
-export async function signOutAdmin(): Promise<void> {
-  await signOut(auth);
-}
-
-export async function checkIsAdmin(user: User | null): Promise<boolean> {
-  if (!user || !user.emailVerified) return false;
-  if (user.email?.toLowerCase() === ADMIN_EMAIL) return true;
-  const path = `admins/${user.uid}`;
-  try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
-    return snap.exists();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
-
-export async function fetchAdminLogsForDay(day: string): Promise<DailyLog[]> {
-  const path = 'dailyLogs';
-  try {
-    const q = query(collection(db, path), where('day', '==', day), limit(250));
-    const snap = await getDocs(q);
-    const rows = snap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<DailyLog, 'id'>),
-    }));
-    rows.sort((a, b) => a.studentName.localeCompare(b.studentName));
-    return rows;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function fetchAdminRecentLogs(): Promise<DailyLog[]> {
-  const path = 'dailyLogs';
-  try {
-    const q = query(collection(db, path), orderBy('updatedAt', 'desc'), limit(400));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<DailyLog, 'id'>),
-    }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function fetchAdminReferrals(): Promise<Referral[]> {
-  const path = 'referrals';
-  try {
-    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(250));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<Referral, 'id'>),
-    }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+export async function fetchAdminReports(day: string): Promise<{
+  dailyLogs: DailyLog[];
+  recentLogs: DailyLog[];
+  referrals: Referral[];
+}> {
+  const token = getAdminToken();
+  return apiJson(`/api/admin/reports?day=${encodeURIComponent(day)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
 }
 
 export async function updateReferralStatusByAdmin(
   referralId: string,
   status: 'submitted' | 'verified',
 ): Promise<void> {
-  const path = `referrals/${referralId}`;
-  try {
-    await updateDoc(doc(db, 'referrals', referralId), {
-      status,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export function mapAuthErrorAmharic(error: unknown): string {
-  const code =
-    typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code: unknown }).code)
-      : '';
-  const msg = error instanceof Error ? error.message : String(error);
-
-  if (code === 'auth/permission-denied-on-the-service') {
-    return 'የአገልግሎቱ ፍቃድ አልተገኘም። እባክዎ የመግቢያ ገጹን አድሰው በአድሚን ኢሜይል (alfewz18@gmail.com) ይግቡ።';
-  }
-  if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
-    return 'AUTH_PROVIDER_DISABLED';
-  }
-  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
-    return 'ኢሜይል ወይም የይለፍ ቃል ትክክል አይደለም።';
-  }
-  if (code === 'auth/email-already-in-use') {
-    return 'ይህ ኢሜይል ቀድሞ ተመዝግቧል። «ግባ» የሚለውን ይጠቀሙ።';
-  }
-  if (code === 'auth/weak-password') {
-    return 'የይለፍ ቃሉ ቢያንስ 6 ፊደላት/ቁጥሮች መሆን አለበት።';
-  }
-  if (code === 'auth/invalid-email') {
-    return 'እባክዎ ትክክለኛ የኢሜይል አድራሻ ያስገቡ።';
-  }
-  if (code === 'auth/popup-closed-by-user') {
-    return 'የመግቢያ መስኮቱ ተዘግቷል። እባክዎ እንደገና ይሞክሩ።';
-  }
-  if (code === 'auth/popup-blocked') {
-    return 'ብቅ-ባይ መስኮቱ (Popup) በአሳሹ ታግዷል። እባክዎ ፍቀዱና እንደገና ይሞክሩ።';
-  }
-  if (code === 'auth/too-many-requests') {
-    return 'ብዙ ሙከራዎች ተደርገዋል። ትንሽ ቆይተው እንደገና ይሞክሩ።';
-  }
-  if (msg === 'NEED_EMAIL_CONFIRMATION') {
-    return 'መግባትዎን ለማጠናቀቅ ኢሜይልዎን ያስገቡ።';
-  }
-  return 'መግባት አልተቻለም። ኢሜይልዎን አረጋግጠው እንደገና ይሞክሩ።';
+  const token = getAdminToken();
+  await apiJson(`/api/admin/referrals/${encodeURIComponent(referralId)}`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ status }),
+  });
 }

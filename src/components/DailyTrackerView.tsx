@@ -1,12 +1,12 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { Check, Mail, Minus, Plus, Trash2, UserPlus, Volume2 } from 'lucide-react';
-import { ADMIN_EMAIL } from '../firebase';
 import {
   addStudentReferral,
   deleteStudentReferral,
   saveDailyLog,
 } from '../services/deenService';
 import {
+  ADMIN_EMAIL,
   computeStreaks,
   countCompletedCoreTasks,
   DAILY_TASKS,
@@ -106,7 +106,6 @@ export function DailyTrackerView({
         tasks: nextTasks,
         registered: nextRegistered,
         note: nextNote,
-        existsAlready: Boolean(activeLog),
       });
       onLogSaved(saved);
       setSaveStatus('ለአድሚን ተልኳል ✓');

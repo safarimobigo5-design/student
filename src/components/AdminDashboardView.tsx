@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, Download, RefreshCw, Search } from 'lucide-react';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { Check, Download, KeyRound, RefreshCw, Search } from 'lucide-react';
 import {
-  fetchAdminLogsForDay,
-  fetchAdminRecentLogs,
-  fetchAdminReferrals,
-  signOutAdmin,
+  changeAdminPassword,
+  clearAdminToken,
+  fetchAdminReports,
   updateReferralStatusByAdmin,
 } from '../services/deenService';
 import {
@@ -17,6 +16,7 @@ import {
 
 interface AdminDashboardViewProps {
   adminEmail: string;
+  onSignOut: () => void;
 }
 
 type AdminTab = 'daily' | 'monthly' | 'referrals';
@@ -41,7 +41,7 @@ function downloadCsv(filename: string, headers: string[], rows: (string | number
   URL.revokeObjectURL(url);
 }
 
-export function AdminDashboardView({ adminEmail }: AdminDashboardViewProps) {
+export function AdminDashboardView({ adminEmail, onSignOut }: AdminDashboardViewProps) {
   const [tab, setTab] = useState<AdminTab>('daily');
   const [selectedDay, setSelectedDay] = useState<string>(getTodayKey());
   const [searchTerm, setSearchTerm] = useState('');
@@ -51,24 +51,31 @@ export function AdminDashboardView({ adminEmail }: AdminDashboardViewProps) {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const [showPwPanel, setShowPwPanel] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [pwStatus, setPwStatus] = useState<string | null>(null);
+  const [pwBusy, setPwBusy] = useState(false);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [dayData, recentData, refData] = await Promise.all([
-        fetchAdminLogsForDay(selectedDay),
-        fetchAdminRecentLogs(),
-        fetchAdminReferrals(),
-      ]);
-      setDailyLogs(dayData);
-      setRecentLogs(recentData);
-      setReferrals(refData);
-    } catch {
+      const data = await fetchAdminReports(selectedDay);
+      setDailyLogs(data.dailyLogs);
+      setRecentLogs(data.recentLogs);
+      setReferrals(data.referrals);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('Unauthorized') || msg.includes('401')) {
+        clearAdminToken();
+        onSignOut();
+        return;
+      }
       setErrorMsg('መረጃውን መጫን አልተቻለም። የአድሚን ፍቃድዎን ያረጋግጡ።');
     } finally {
       setLoading(false);
     }
-  }, [selectedDay]);
+  }, [selectedDay, onSignOut]);
 
   useEffect(() => {
     void loadData();
@@ -172,7 +179,7 @@ export function AdminDashboardView({ adminEmail }: AdminDashboardViewProps) {
       );
     } else {
       downloadCsv(
-        `alfewz-referrals.csv`,
+        'alfewz-referrals.csv',
         ['የጋበዘ ተማሪ', 'የተጋበዘ ተማሪ', 'ስልክ/ማስታወሻ', 'ወር', 'ሁኔታ'],
         filteredReferrals.map((r) => [
           r.referrerName,
@@ -182,6 +189,21 @@ export function AdminDashboardView({ adminEmail }: AdminDashboardViewProps) {
           r.status === 'verified' ? 'የተረጋገጠ' : 'የተላከ',
         ]),
       );
+    }
+  }
+
+  async function handleChangePassword(e: FormEvent) {
+    e.preventDefault();
+    setPwBusy(true);
+    setPwStatus(null);
+    try {
+      await changeAdminPassword(newPassword);
+      setNewPassword('');
+      setPwStatus('የይለፍ ቃሉ ተቀይሯል ✓');
+    } catch (err) {
+      setPwStatus(err instanceof Error ? err.message : 'መቀየር አልተቻለም');
+    } finally {
+      setPwBusy(false);
     }
   }
 
@@ -223,13 +245,57 @@ export function AdminDashboardView({ adminEmail }: AdminDashboardViewProps) {
           </button>
           <button
             type="button"
-            onClick={() => void signOutAdmin()}
+            onClick={() => {
+              setShowPwPanel((v) => !v);
+              setPwStatus(null);
+            }}
+            className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3.5 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50 dark:border-emerald-950 dark:bg-[#13201B] dark:text-stone-200"
+          >
+            <KeyRound className="size-4" />
+            <span>የይለፍ ቃል</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              clearAdminToken();
+              onSignOut();
+            }}
             className="min-h-[42px] rounded-xl border border-stone-200 bg-white px-3.5 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50 dark:border-emerald-950 dark:bg-[#13201B] dark:text-stone-200"
           >
             ውጣ
           </button>
         </div>
       </div>
+
+      {showPwPanel && (
+        <form
+          onSubmit={(e) => void handleChangePassword(e)}
+          className="flex flex-wrap items-end gap-3 rounded-xl border border-stone-200 bg-white p-4 dark:border-emerald-950 dark:bg-[#13201B]"
+        >
+          <div className="min-w-[220px] flex-1">
+            <label htmlFor="new-admin-pw" className="block text-xs font-medium text-stone-600 dark:text-stone-300">
+              አዲስ የአድሚን የይለፍ ቃል (ቢያንስ 8 ፊደላት)
+            </label>
+            <input
+              id="new-admin-pw"
+              type="password"
+              required
+              minLength={8}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-sm outline-none focus:border-[#1D6B53] dark:border-emerald-950 dark:bg-[#0D1512] dark:text-stone-100"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={pwBusy || newPassword.length < 8}
+            className="min-h-[40px] rounded-xl bg-[#1D6B53] px-4 py-2 text-xs font-semibold text-white hover:bg-[#165441] disabled:opacity-50"
+          >
+            {pwBusy ? 'በመቀየር ላይ…' : 'የይለፍ ቃል ቀይር'}
+          </button>
+          {pwStatus && <p className="text-xs text-stone-600 dark:text-stone-300">{pwStatus}</p>}
+        </form>
+      )}
 
       {/* KPI Strip */}
       <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">

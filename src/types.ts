@@ -1,3 +1,5 @@
+export const ADMIN_EMAIL = 'alfewz18@gmail.com';
+
 export type DailyTaskKey = 'salah' | 'quran' | 'adhkar' | 'qiraat' | 'witr';
 
 export interface DailyTaskDefinition {

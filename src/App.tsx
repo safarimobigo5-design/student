@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
 import { BarChart3, CalendarCheck2, Headphones, ShieldCheck } from 'lucide-react';
 import { AdminDashboardView } from './components/AdminDashboardView';
 import { DailyTrackerView } from './components/DailyTrackerView';
@@ -8,17 +7,12 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { InvitationGate } from './components/InvitationGate';
 import { ProgressHistoryView } from './components/ProgressHistoryView';
 import { StudentOnboardingView } from './components/StudentOnboardingView';
-import { auth } from './firebase';
 import {
-  checkIsAdmin,
+  clearAdminToken,
   clearSavedStudentProfile,
-  completeEmailLinkSignIn,
-  fetchStudentRecentLogs,
-  fetchStudentReferrals,
+  fetchStudentData,
+  getAdminAuthStatus,
   getSavedStudentProfile,
-  getStoredPendingEmail,
-  isIncomingEmailLink,
-  signOutAdmin,
 } from './services/deenService';
 import { DailyLog, Referral, StudentProfile } from './types';
 
@@ -33,10 +27,9 @@ function AppShell() {
   const [studentReferrals, setStudentReferrals] = useState<Referral[]>([]);
   const [studentLoading, setStudentLoading] = useState(false);
 
-  // Admin state (strictly email-only auth)
-  const [adminAuthReady, setAdminAuthReady] = useState(false);
-  const [adminUser, setAdminUser] = useState<User | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
+  // Admin state (email-only auth for alfewz18@gmail.com)
+  const [adminStatusReady, setAdminStatusReady] = useState(false);
+  const [adminEmail, setAdminEmail] = useState<string | null>(null);
 
   const [page, setPage] = useState<AppPage>(() => {
     if (window.location.pathname === '/admin') return 'admin';
@@ -47,10 +40,6 @@ function AppShell() {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     return window.localStorage.getItem('alfewz_theme') === 'dark';
   });
-
-  const [emailLinkPrompt, setEmailLinkPrompt] = useState(false);
-  const [emailLinkInput, setEmailLinkInput] = useState('');
-  const [emailLinkError, setEmailLinkError] = useState<string | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -63,70 +52,24 @@ function AppShell() {
     }
   }, [darkMode]);
 
-  // Handle incoming admin passwordless email sign-in link
-  useEffect(() => {
-    if (!isIncomingEmailLink()) return;
-    const stored = getStoredPendingEmail();
-    if (!stored) {
-      setEmailLinkPrompt(true);
-      return;
-    }
-    completeEmailLinkSignIn(stored).catch(() => {
-      setEmailLinkPrompt(true);
-    });
-  }, []);
-
-  const [adminError, setAdminError] = useState<string | null>(null);
-
-  const hydrateAdmin = useCallback(async (firebaseUser: User | null) => {
-    setAdminError(null);
-    if (!firebaseUser) {
-      setAdminUser(null);
-      setIsAdmin(false);
-      setAdminAuthReady(true);
-      return;
-    }
-
-    // Verify the cached token is valid; if stale/revoked (auth/permission-denied-on-the-service),
-    // sign out so it never poisons Firestore requests on student routes.
+  const refreshAdminStatus = useCallback(async () => {
     try {
-      await firebaseUser.getIdToken(false);
+      const status = await getAdminAuthStatus();
+      setAdminEmail(status.authenticated && status.email ? status.email : null);
     } catch {
-      await signOutAdmin().catch(() => {});
-      setAdminUser(null);
-      setIsAdmin(false);
-      setAdminAuthReady(true);
-      setAdminError('የመግቢያ ክፍለ-ጊዜው ጊዜው አልፏል ወይም ተቋርጧል። እባክዎ እንደገና ይግቡ።');
-      return;
-    }
-
-    setAdminUser(firebaseUser);
-    if (!firebaseUser.emailVerified) {
-      setIsAdmin(false);
-      setAdminAuthReady(true);
-      return;
-    }
-
-    try {
-      const flag = await checkIsAdmin(firebaseUser);
-      setIsAdmin(flag);
-    } catch (err) {
-      console.error('Admin check warning:', err);
-      setIsAdmin(false);
-      setAdminError('ከአገልጋዩ ጋር መገናኘት አልተቻለም። እባክዎ ኢንተርኔትዎን አረጋግጠው እንደገና ይሞክሩ።');
+      setAdminEmail(null);
     } finally {
-      setAdminAuthReady(true);
+      setAdminStatusReady(true);
     }
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      void hydrateAdmin(u);
-    });
-    return unsub;
-  }, [hydrateAdmin]);
+    if (page === 'admin' && !adminStatusReady) {
+      void refreshAdminStatus();
+    }
+  }, [page, adminStatusReady, refreshAdminStatus]);
 
-  // Load student's own 30-day logs & referrals directly from Firestore without email
+  // Load student's 30-day logs & referrals from backend without email
   useEffect(() => {
     const uid = studentProfile?.uid;
     if (!uid) {
@@ -136,14 +79,19 @@ function AppShell() {
     }
     let active = true;
     setStudentLoading(true);
-    Promise.all([fetchStudentRecentLogs(uid, 30), fetchStudentReferrals(uid)])
-      .then(([logsData, refData]) => {
+    fetchStudentData(uid)
+      .then(({ profile: serverProfile, logs, referrals }) => {
         if (!active) return;
-        setStudentLogs(logsData);
-        setStudentReferrals(refData);
+        setStudentLogs(logs);
+        setStudentReferrals(referrals);
+        if (serverProfile && serverProfile.monthlyGoal !== studentProfile?.monthlyGoal) {
+          setStudentProfile((prev) =>
+            prev ? { ...prev, monthlyGoal: serverProfile.monthlyGoal } : prev,
+          );
+        }
       })
       .catch((err) => {
-        console.warn('Student background sync failed:', err);
+        console.warn('Student background sync warning:', err);
       })
       .finally(() => {
         if (active) setStudentLoading(false);
@@ -167,50 +115,6 @@ function AppShell() {
       return [saved, ...filtered].sort((a, b) => b.day.localeCompare(a.day));
     });
   }
-
-  if (emailLinkPrompt) {
-    return (
-      <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-4 px-4">
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            setEmailLinkError(null);
-            try {
-              await completeEmailLinkSignIn(emailLinkInput);
-              setEmailLinkPrompt(false);
-            } catch {
-              setEmailLinkError('ሊንኩ ልክ አይደለም ወይም ጊዜው አልፏል። በአዲስ ኢሜይል ሊንክ ይሞክሩ።');
-            }
-          }}
-          className="space-y-4 rounded-2xl border border-stone-200 bg-white p-6 shadow-sm dark:border-emerald-950 dark:bg-[#13201B]"
-        >
-          <h1 className="text-xl font-bold text-stone-900 dark:text-stone-100">
-            የአድሚን ኢሜይል ያረጋግጡ
-          </h1>
-          <p className="text-sm text-stone-600 dark:text-stone-300">
-            መግባትዎን ለማጠናቀቅ የመግቢያ ሊንኩ የተላከበትን ኢሜይል ያስገቡ።
-          </p>
-          <input
-            type="email"
-            required
-            value={emailLinkInput}
-            onChange={(e) => setEmailLinkInput(e.target.value)}
-            placeholder="alfewz18@gmail.com"
-            className="w-full rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-sm dark:border-emerald-950 dark:bg-[#0D1512] dark:text-stone-100"
-          />
-          {emailLinkError && <p className="text-xs text-red-600">{emailLinkError}</p>}
-          <button
-            type="submit"
-            className="min-h-[44px] w-full rounded-xl bg-[#1D6B53] px-4 py-2.5 text-sm font-semibold text-white"
-          >
-            መግባት አጠናቅቅ
-          </button>
-        </form>
-      </main>
-    );
-  }
-
-  const isVerifiedAdmin = Boolean(adminUser && adminUser.emailVerified && isAdmin);
 
   return (
     <div className="min-h-screen bg-[#FAF8F2] text-[#111C18] dark:bg-[#0D1512] dark:text-[#EEF3F0]">
@@ -273,52 +177,23 @@ function AppShell() {
 
       {/* Main Content */}
       {page === 'admin' ? (
-        !adminAuthReady ? (
+        !adminStatusReady ? (
           <main className="mx-auto max-w-md p-10 text-center text-sm text-stone-500" role="status">
             በማረጋገጥ ላይ…
           </main>
-        ) : !adminUser || !adminUser.emailVerified ? (
+        ) : !adminEmail ? (
           <EmailAuthView
-            currentUser={adminUser}
-            onVerificationSuccess={async () => {
-              await hydrateAdmin(auth.currentUser);
-            }}
+            onAuthSuccess={(email) => setAdminEmail(email)}
             onBackToStudent={() => navigate('tracker')}
           />
-        ) : isVerifiedAdmin ? (
-          <AdminDashboardView adminEmail={adminUser.email || 'አድሚን'} />
         ) : (
-          <main className="mx-auto max-w-lg px-4 py-12">
-            <div className="space-y-4 rounded-2xl border border-stone-200 bg-white p-6 text-center dark:border-emerald-950 dark:bg-[#13201B]">
-              <h1 className="text-xl font-bold text-stone-900 dark:text-stone-100">
-                {adminError ? 'የግንኙነት ችግር አጋጥሟል' : 'ይህ ሂሳብ አድሚን አይደለም'}
-              </h1>
-              <p className="text-sm text-stone-600 dark:text-stone-300">
-                {adminError || (
-                  <>
-                    አሁን የገቡት በ <span className="font-semibold">{adminUser.email}</span> ነው። የአድሚን
-                    ሪፖርትን ለማየት በአድሚን ኢሜይል (alfewz18@gmail.com) ይግቡ።
-                  </>
-                )}
-              </p>
-              <div className="flex justify-center gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => navigate('tracker')}
-                  className="rounded-xl bg-[#1D6B53] px-4 py-2.5 text-sm font-semibold text-white"
-                >
-                  ወደ ተማሪ ገጽ
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void signOutAdmin()}
-                  className="rounded-xl border border-stone-200 px-4 py-2.5 text-sm font-medium dark:border-emerald-950"
-                >
-                  ውጣና በአድሚን ግባ
-                </button>
-              </div>
-            </div>
-          </main>
+          <AdminDashboardView
+            adminEmail={adminEmail}
+            onSignOut={() => {
+              clearAdminToken();
+              setAdminEmail(null);
+            }}
+          />
         )
       ) : page === 'invitation' ? (
         <InvitationGate
