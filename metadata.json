@@ -1,0 +1,8 @@
+{
+  "name": "የማን ይተካኝ — የተማሪዎች ዕለታዊ ቻሌንጅ",
+  "description": "የአልፈውዝ የቁርአን ማዕከል ዕለታዊ የኢባዳ ክትትል፣ የግብዣ ድምፅ እና በኢሜይል ብቻ የተመሠረተ የተማሪዎች ቻሌንጅ።",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
