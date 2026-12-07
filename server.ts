@@ -2,32 +2,60 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 
 const ADMIN_EMAIL = 'alfewz18@gmail.com';
 const PORT = Number(process.env.PORT || 3000);
-const DIST_DIR = path.resolve(import.meta.dirname, 'dist');
+const ROOT_DIR =
+  typeof import.meta.dirname === 'string'
+    ? import.meta.dirname
+    : path.dirname(fileURLToPath(import.meta.url));
 
-function resolveWritableDataDir(): string {
-  const preferred = path.resolve(import.meta.dirname, 'data');
+function resolveDistDir(): string | null {
+  const candidates = [
+    path.resolve(ROOT_DIR, 'dist'),
+    path.resolve(process.cwd(), 'dist'),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'index.html'))) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+function tryEnsureWritableDir(dir: string): boolean {
   try {
-    if (!fs.existsSync(preferred)) {
-      fs.mkdirSync(preferred, { recursive: true });
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
     }
-    fs.accessSync(preferred, fs.constants.W_OK);
-    return preferred;
+    const probe = path.join(dir, `.probe-${process.pid}`);
+    fs.writeFileSync(probe, '1', 'utf8');
+    fs.unlinkSync(probe);
+    return true;
   } catch {
-    const fallback = path.join('/tmp', 'alfewz-data');
-    if (!fs.existsSync(fallback)) {
-      fs.mkdirSync(fallback, { recursive: true });
-    }
-    return fallback;
+    return false;
   }
 }
 
+function resolveWritableDataDir(): string | null {
+  const candidates = [
+    path.resolve(ROOT_DIR, 'data'),
+    path.resolve(process.cwd(), 'data'),
+    path.join('/tmp', 'alfewz-data'),
+  ];
+  for (const dir of candidates) {
+    if (tryEnsureWritableDir(dir)) {
+      return dir;
+    }
+  }
+  return null;
+}
+
 const DATA_DIR = resolveWritableDataDir();
-const STORE_PATH = path.join(DATA_DIR, 'deen-store.json');
-const SECRET_PATH = path.join(DATA_DIR, '.session-secret');
+const STORE_PATH = DATA_DIR ? path.join(DATA_DIR, 'deen-store.json') : null;
+const SECRET_PATH = DATA_DIR ? path.join(DATA_DIR, '.session-secret') : null;
 
 interface StudentRecord {
   uid: string;
@@ -80,8 +108,10 @@ interface StoreData {
   adminAuth: AdminAuthRecord | null;
 }
 
+let memoryStore: StoreData = { students: {}, dailyLogs: {}, referrals: {}, adminAuth: null };
+
 function ensureDataDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
+  if (DATA_DIR && !fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
 }
@@ -90,24 +120,31 @@ function getSessionSecret(): string {
   if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 32) {
     return process.env.SESSION_SECRET;
   }
-  ensureDataDir();
-  if (fs.existsSync(SECRET_PATH)) {
-    const existing = fs.readFileSync(SECRET_PATH, 'utf8').trim();
-    if (existing.length >= 32) return existing;
+  try {
+    ensureDataDir();
+    if (SECRET_PATH && fs.existsSync(SECRET_PATH)) {
+      const existing = fs.readFileSync(SECRET_PATH, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    if (SECRET_PATH) {
+      fs.writeFileSync(SECRET_PATH, generated, { mode: 0o600 });
+    }
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
   }
-  const generated = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(SECRET_PATH, generated, { mode: 0o600 });
-  return generated;
 }
 
 const SESSION_SECRET = getSessionSecret();
 
 function readStore(): StoreData {
-  ensureDataDir();
-  if (!fs.existsSync(STORE_PATH)) {
-    return { students: {}, dailyLogs: {}, referrals: {}, adminAuth: null };
-  }
+  if (!STORE_PATH) return memoryStore;
   try {
+    ensureDataDir();
+    if (!fs.existsSync(STORE_PATH)) {
+      return { students: {}, dailyLogs: {}, referrals: {}, adminAuth: null };
+    }
     const raw = fs.readFileSync(STORE_PATH, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StoreData>;
     return {
@@ -117,15 +154,21 @@ function readStore(): StoreData {
       adminAuth: parsed.adminAuth ?? null,
     };
   } catch {
-    return { students: {}, dailyLogs: {}, referrals: {}, adminAuth: null };
+    return memoryStore;
   }
 }
 
 function writeStore(data: StoreData): void {
-  ensureDataDir();
-  const tmpPath = `${STORE_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmpPath, STORE_PATH);
+  memoryStore = data;
+  if (!STORE_PATH) return;
+  try {
+    ensureDataDir();
+    const tmpPath = `${STORE_PATH}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tmpPath, STORE_PATH);
+  } catch (err) {
+    console.warn('Store write fallback to memory:', err);
+  }
 }
 
 function hashPassword(password: string, salt: string): string {
@@ -530,13 +573,15 @@ async function startServer() {
   );
 
   // --- Vite Dev Middleware / Production Static Hosting ---
+  const distDir = resolveDistDir();
   const isRunningViaTsx =
     process.execArgv.some((arg) => arg.includes('tsx')) ||
     process.argv.some((arg) => arg.includes('tsx'));
   const isProduction =
-    process.env.NODE_ENV === 'production' ||
-    process.env.npm_lifecycle_event === 'start' ||
-    (!isRunningViaTsx && fs.existsSync(path.join(DIST_DIR, 'index.html')));
+    Boolean(distDir) &&
+    (process.env.NODE_ENV === 'production' ||
+      process.env.npm_lifecycle_event === 'start' ||
+      !isRunningViaTsx);
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
@@ -550,8 +595,9 @@ async function startServer() {
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
-    app.use(express.static(DIST_DIR));
+  } else if (distDir) {
+    const indexHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
+    app.use(express.static(distDir));
     app.get('*', (req: Request, res: Response) => {
       if (
         req.path.startsWith('/api/') ||
@@ -561,9 +607,16 @@ async function startServer() {
         res.status(404).end();
         return;
       }
-      res.sendFile(path.join(DIST_DIR, 'index.html'));
+      res.status(200).type('html').send(indexHtml);
     });
   }
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('Unhandled server error:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Internal Server Error' });
+    }
+  });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT} (${isProduction ? 'production' : 'dev'})`);
