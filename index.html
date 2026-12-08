@@ -51,8 +51,16 @@
         window.addEventListener('error', function (e) {
           if (window.__ALFEWZ_MOUNTED) return;
           var target = e && e.target;
-          if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
-            showBootError('Resource failed: ' + (target.src || target.href || target.tagName));
+          if (target && target.tagName === 'SCRIPT') {
+            showBootError('Resource failed: ' + (target.src || 'script'));
+          } else if (
+            target &&
+            target.tagName === 'LINK' &&
+            target.rel === 'stylesheet' &&
+            target.href &&
+            target.href.indexOf('/assets/') !== -1
+          ) {
+            showBootError('Resource failed: ' + target.href);
           } else if (e && e.message) {
             showBootError(e.message);
           }

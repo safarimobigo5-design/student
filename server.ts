@@ -290,10 +290,11 @@ function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): vo
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   const httpServer = http.createServer(app);
   app.use(express.json({ limit: '64kb' }));
 
-  app.get('/api/health', (_req: Request, res: Response) => {
+  app.get(['/api/health', '/health', '/healthz'], (_req: Request, res: Response) => {
     res.json({ ok: true });
   });
 
@@ -644,7 +645,17 @@ async function startServer() {
       /(<(?:script|link)\b[^>]*?)\s+crossorigin(?:="[^"]*")?([^>]*?(?:src|href)="\/assets\/)/gi,
       '$1$2',
     );
-    app.use(express.static(distDir, { dotfiles: 'allow' }));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        dotfiles: 'allow',
+        setHeaders(res, filePath) {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
     app.get('*', (req: Request, res: Response) => {
       if (
         req.path.startsWith('/api/') ||
@@ -672,6 +683,13 @@ async function startServer() {
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT} (${isProduction ? 'production' : 'dev'})`);
   });
+
+  const shutdown = () => {
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 startServer().catch((err) => {

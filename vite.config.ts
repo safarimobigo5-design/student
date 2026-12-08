@@ -37,6 +37,32 @@ export default defineConfig(() => {
           );
         },
       },
+      {
+        name: 'inline-built-css',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const htmlPath = path.join(distDir, 'index.html');
+          if (!fs.existsSync(htmlPath)) return;
+          let html = fs.readFileSync(htmlPath, 'utf8');
+          const cssLinkRe = /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["'](\/assets\/[^"']+\.css)["'][^>]*>/gi;
+          let changed = false;
+          html = html.replace(cssLinkRe, (fullTag, hrefPath: string) => {
+            const rel = hrefPath.replace(/^\/+/, '');
+            const cssFile = path.resolve(distDir, rel);
+            if (!cssFile.startsWith(distDir) || !fs.existsSync(cssFile)) {
+              return fullTag;
+            }
+            const cssText = fs.readFileSync(cssFile, 'utf8').replace(/<\/style/gi, '<\\/style');
+            changed = true;
+            return `<style>${cssText}</style>`;
+          });
+          if (changed) {
+            fs.writeFileSync(htmlPath, html, 'utf8');
+          }
+        },
+      },
     ],
     resolve: {
       alias: {
