@@ -6,7 +6,12 @@ import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 
 const ADMIN_EMAIL = 'alfewz18@gmail.com';
-const PORT = Number(process.env.PORT || 3000);
+const portArgIdx = process.argv.indexOf('--port');
+const cliPort =
+  portArgIdx !== -1 && process.argv[portArgIdx + 1]
+    ? Number(process.argv[portArgIdx + 1])
+    : NaN;
+const PORT = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT || 3000);
 const ROOT_DIR =
   typeof import.meta.dirname === 'string'
     ? import.meta.dirname

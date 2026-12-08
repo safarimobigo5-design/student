@@ -18,7 +18,57 @@
     />
   </head>
   <body class="bg-[#FAF8F2] text-[#111C18] dark:bg-[#0D1512] dark:text-[#EEF3F0] antialiased selection:bg-[#1D6B53]/20">
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot-fallback" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#FAF8F2;color:#111C18;font-family:system-ui,sans-serif;text-align:center;">
+        <div style="max-width:420px;">
+          <p style="font-size:18px;font-weight:700;color:#1D6B53;margin:0 0 8px;">የማን ይተካኝ</p>
+          <p id="boot-msg" style="font-size:14px;color:#57534e;margin:0;">በመክፈት ላይ…</p>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var bootErrors = [];
+        function showBootError(msg) {
+          if (window.__ALFEWZ_MOUNTED) return;
+          if (msg && bootErrors.indexOf(msg) === -1) bootErrors.push(msg);
+          var el = document.getElementById('boot-msg');
+          if (!el) return;
+          el.textContent = 'ገጹን መክፈት አልተቻለም። እባክዎ እንደገና ይሞክሩ።';
+          if (bootErrors.length) {
+            var errSpan = document.createElement('span');
+            errSpan.style.cssText = 'display:block;margin-top:8px;font-size:12px;color:#b91c1c;word-break:break-word;';
+            errSpan.textContent = bootErrors[0];
+            el.appendChild(errSpan);
+          }
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = 'እንደገና ጫን';
+          btn.style.cssText = 'margin-top:14px;padding:10px 18px;border:0;border-radius:10px;background:#1D6B53;color:#fff;font-weight:600;cursor:pointer;';
+          btn.onclick = function () { location.reload(); };
+          el.appendChild(btn);
+        }
+        window.addEventListener('error', function (e) {
+          if (window.__ALFEWZ_MOUNTED) return;
+          var target = e && e.target;
+          if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+            showBootError('Resource failed: ' + (target.src || target.href || target.tagName));
+          } else if (e && e.message) {
+            showBootError(e.message);
+          }
+        }, true);
+        window.addEventListener('unhandledrejection', function (e) {
+          if (window.__ALFEWZ_MOUNTED) return;
+          var r = e && e.reason;
+          showBootError((r && r.message) ? r.message : String(r || 'Load error'));
+        });
+        setTimeout(function () {
+          if (!window.__ALFEWZ_MOUNTED) {
+            showBootError(bootErrors[0] || 'የአገልጋይ ወይም የስክሪፕት ምላሽ ዘግይቷል።');
+          }
+        }, 8000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
